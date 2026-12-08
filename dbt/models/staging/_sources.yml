@@ -1,0 +1,17 @@
+version: 2
+
+sources:
+  - name: raw
+    # 날것 데이터가 있는 ClickHouse database.
+    #   기본값 game_logs : scripts/gen_fake_game.py 로 만든 CSV 를 적재한 곳
+    #   나중에 Airflow 파이프라인(PostgreSQL → ClickHouse raw)을 붙이면 DBT_SOURCE_DB=raw 로 바꾸면 됨
+    schema: "{{ env_var('DBT_SOURCE_DB', 'game_logs') }}"
+    tables:
+      - name: events
+        description: 게임 이벤트 로그 (login / match_start / match_end / purchase / logout), 시간은 UTC
+        loaded_at_field: _loaded_at
+        config:
+          freshness:
+            warn_after: {count: 30, period: minute}
+      - name: players
+        description: 플레이어 (ReplacingMergeTree, 같은 player_id 여러 버전이 있을 수 있음)

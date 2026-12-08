@@ -1,0 +1,17 @@
+version: 2
+
+models:
+  - name: fct_player_daily
+    description: 플레이어 × 날짜(report_tz 기준) 하루 요약. 증분(insert_overwrite).
+  - name: mart_daily_kpi
+    description: 일별 DAU / 신규 / 매치 / 승률 / 매출 / ARPPU
+    columns:
+      - name: event_date
+        data_tests: [not_null, unique]
+      - name: dau
+        data_tests: [not_null]
+  - name: mart_retention_cohort
+    description: 가입일 코호트별 D1/D3/D7/D14 리텐션 (ClickHouse retention() 함수)
+    columns:
+      - name: cohort_date
+        data_tests: [unique]

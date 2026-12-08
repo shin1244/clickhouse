@@ -1,0 +1,73 @@
+# 비밀번호는 이 파일에 적지 않고 같은 폴더의 .env 에서 읽습니다 (${...} 자리).
+# 처음이면: Copy-Item .env.example .env  후 값 수정
+services:
+  clickhouse:
+    image: clickhouse/clickhouse-server:24.12-alpine
+    container_name: clickhouse
+    restart: unless-stopped
+    ports:
+      - "8123:8123" # HTTP 인터페이스 (웹 UI, Go/JS 클라이언트, Grafana 연동용)
+      - "9000:9000" # Native TCP 인터페이스 (clickhouse-client CLI, 고성능 Go 드라이버용)
+    environment:
+      CLICKHOUSE_DB: game_logs          # 컨테이너 시작 시 자동 생성할 기본 데이터베이스 이름
+      CLICKHOUSE_USER: ${CLICKHOUSE_USER:-admin}   # 관리자 계정명
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:?.env 에 CLICKHOUSE_PASSWORD 를 설정하세요 (.env.example 참고)}
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: 1 # SQL로 다른 유저/권한 생성 허용
+      # Metabase 읽기 전용 계정 비밀번호. clickhouse/users.d/metabase.xml 이 from_env 로 읽음
+      CLICKHOUSE_METABASE_PASSWORD: ${CLICKHOUSE_METABASE_PASSWORD:?.env 에 CLICKHOUSE_METABASE_PASSWORD 를 설정하세요 (.env.example 참고)}
+    volumes:
+      # 실제 데이터 영구 저장 (컨테이너 삭제돼도 유지, `docker compose down -v` 할 때만 삭제)
+      # Windows 폴더(./clickhouse_data)를 직접 연결하면 INSERT 때 "in rename: Permission denied" 로
+      # 실패하므로, 데이터는 Docker named volume 에 둔다.
+      - clickhouse_data:/var/lib/clickhouse
+      # CSV 등 파일을 주고받는 폴더. SQL 에서 file('fake_game/events.csv') 처럼 이 폴더 기준으로 읽고 씀
+      - ./user_files:/var/lib/clickhouse/user_files
+      - ./clickhouse_logs:/var/log/clickhouse-server # ClickHouse 자체 실행 로그
+      # 설정 파일로 정의한 계정 (Metabase 읽기 전용 계정)
+      - ./clickhouse/users.d/metabase.xml:/etc/clickhouse-server/users.d/metabase.xml:ro
+    ulimits:
+      nofile:
+        soft: 262144
+        hard: 262144 # 대량 열 파일 동시 열기를 위한 파일 디스크립터 상한 설정
+
+  # dbt: 계속 떠 있는 서버가 아니라 명령 한 번 실행하고 끝나는 도구.
+  #   docker compose run --rm dbt build      (dbt 뒤에 붙일 명령만 쓰면 됨)
+  # profiles 를 지정해 두면 `docker compose up -d` 때는 안 뜨고, run 할 때만 실행됨
+  dbt:
+    build: ./docker/dbt
+    image: clickhouse-dbt:1.12.8
+    profiles: ["tools"]
+    volumes:
+      - ./dbt:/usr/app                  # dbt 프로젝트(SQL, yml). 고치면 바로 반영됨
+    environment:
+      CLICKHOUSE_HOST: clickhouse       # 같은 compose 네트워크라 서비스 이름으로 접속
+      CLICKHOUSE_PORT: "8123"
+      CLICKHOUSE_USER: ${CLICKHOUSE_USER:-admin}
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:?.env 에 CLICKHOUSE_PASSWORD 를 설정하세요 (.env.example 참고)}
+      DBT_SOURCE_DB: game_logs          # 날것 데이터가 있는 DB (models/staging/_sources.yml)
+    ports:
+      - "8580:8580"                     # dbt docs serve 용 (run 할 때 --service-ports 를 줘야 열림)
+    depends_on:
+      - clickhouse
+
+  # Metabase: 대시보드 웹 서버 (BI). http://localhost:3001
+  # ClickHouse 드라이버가 기본 포함돼 있어 따로 받을 것 없음.
+  # ClickHouse 에는 읽기 전용 계정 metabase (clickhouse/users.d/metabase.xml) 로 연결
+  metabase:
+    image: metabase/metabase:v0.65.8.3
+    container_name: metabase
+    restart: unless-stopped
+    ports:
+      - "3001:3000"                     # 3000 은 logicsystem-console 이 쓰므로 3001
+    environment:
+      # Metabase 자체 설정(계정, 질문, 대시보드)을 저장하는 내장 DB 파일. 볼륨에 둬서 컨테이너를 지워도 유지
+      MB_DB_FILE: /metabase-data/metabase.db
+      JAVA_TIMEZONE: Asia/Seoul
+    volumes:
+      - metabase_data:/metabase-data
+    depends_on:
+      - clickhouse
+
+volumes:
+  clickhouse_data:
+  metabase_data:

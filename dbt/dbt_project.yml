@@ -1,0 +1,21 @@
+name: game_analytics
+version: "1.0.0"
+profile: game_analytics
+
+model-paths: ["models"]
+test-paths: ["tests"]
+
+vars:
+  # 일별 지표를 어느 시간대 기준 "하루"로 자를지 (raw 는 UTC 로 저장)
+  report_tz: "Asia/Seoul"
+  # 증분 모델이 매번 다시 계산할 최근 일수 (늦게 들어온 이벤트 반영용)
+  incremental_lookback_days: 2
+
+models:
+  game_analytics:
+    staging:
+      +materialized: view        # → ClickHouse DB: analytics_staging
+      +schema: staging
+    marts:
+      +materialized: table       # → ClickHouse DB: analytics_marts
+      +schema: marts

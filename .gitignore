@@ -1,0 +1,36 @@
+# ── 데이터 · 로그 (용량이 크고, 다시 만들 수 있는 것) ─────────────────────
+# 생성기로 만든 CSV. events.csv 가 100MB 를 넘어 GitHub 에 올라가지도 않음
+#   → python scripts\gen_fake_game.py 로 다시 만들면 됨
+user_files/*
+!user_files/.gitkeep
+
+# 예전에 ClickHouse 데이터 디렉터리로 쓰던 폴더 (지금은 안 씀. 데이터는 Docker 볼륨에 있음)
+clickhouse_data/
+
+# ClickHouse 서버 로그
+clickhouse_logs/
+
+# ── dbt 실행 결과물 (dbt build / docs generate 할 때마다 다시 생김) ──────────
+dbt/target/
+dbt/logs/
+dbt/dbt_packages/
+dbt/.user.yml
+
+# ── Python ────────────────────────────────────────────────────────────────
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+
+# ── 환경변수 파일 (비밀번호를 .env 로 뺄 경우 대비) ─────────────────────────
+.env
+
+# ── 에디터 · OS ───────────────────────────────────────────────────────────
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# VS Code 확장(GitHub Copilot app modernization)이 자동으로 만드는 실행용 파일
+.github/modernize/
