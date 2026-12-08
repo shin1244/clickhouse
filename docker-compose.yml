@@ -68,6 +68,64 @@ services:
     depends_on:
       - clickhouse
 
+  # Airflow 메타데이터 DB: DAG 실행 이력·상태를 저장 (분석 데이터와는 무관).
+  # 컨테이너끼리만 쓰므로 PC 로 포트를 열지 않음 (5432, 5433 은 다른 PostgreSQL 이 사용 중)
+  airflow-db:
+    image: postgres:16
+    container_name: airflow-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: airflow
+      POSTGRES_PASSWORD: ${AIRFLOW_DB_PASSWORD:?.env 에 AIRFLOW_DB_PASSWORD 를 설정하세요 (.env.example 참고)}
+      POSTGRES_DB: airflow
+    volumes:
+      - airflow_db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U airflow -d airflow"]
+      interval: 5s
+      retries: 20
+
+  # Airflow: 작업 순서·일정 관리. http://localhost:8081 (로그인 없음, 로컬 실습용)
+  # 이미지에 dbt 를 같이 설치해서 DAG 의 BashOperator 로 dbt 를 바로 실행 (docker/airflow/Dockerfile)
+  airflow:
+    build: ./docker/airflow
+    image: clickhouse-airflow:3.4.0
+    container_name: airflow
+    restart: unless-stopped
+    command: standalone                 # 웹 서버 + 스케줄러 + DAG 처리기 + 트리거러를 한 컨테이너에서
+    user: "50000:0"
+    ports:
+      - "8081:8080"                     # 8080 은 logicsystem-pipelines 가 쓰므로 8081
+    environment:
+      # ── Airflow 자체 설정: AIRFLOW__섹션__키 ──
+      AIRFLOW__CORE__EXECUTOR: LocalExecutor
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:${AIRFLOW_DB_PASSWORD}@airflow-db:5432/airflow
+      AIRFLOW__CORE__LOAD_EXAMPLES: "False"                   # 기본 예제 DAG 숨김
+      AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_ALL_ADMINS: "True"   # 로그인 없이 바로 사용 (로컬 전용)
+      AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "False"     # DAG 가 켜진 상태로 올라와서 스케줄대로 돎
+      AIRFLOW__CORE__DEFAULT_TIMEZONE: Asia/Seoul             # 화면·스케줄 기본 시간대
+      AIRFLOW__DAG_PROCESSOR__REFRESH_INTERVAL: "30"          # dags/ 에 새 파일을 넣으면 30초 안에 인식
+      # ── 접속 정보(Connection): AIRFLOW_CONN_아이디 ── DAG 코드에서는 이름(clickhouse_default)만 씀
+      AIRFLOW_CONN_CLICKHOUSE_DEFAULT: '{"conn_type": "generic", "host": "clickhouse", "port": 8123, "login": "${CLICKHOUSE_USER:-admin}", "password": "${CLICKHOUSE_PASSWORD}"}'
+      # ── dbt (profiles.yml, _sources.yml) 가 읽는 값 ──
+      CLICKHOUSE_HOST: clickhouse
+      CLICKHOUSE_PORT: "8123"
+      CLICKHOUSE_USER: ${CLICKHOUSE_USER:-admin}
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:?.env 에 CLICKHOUSE_PASSWORD 를 설정하세요 (.env.example 참고)}
+      DBT_SOURCE_DB: game_logs
+    volumes:
+      - ./dags:/opt/airflow/dags              # DAG 파일. 고치면 30초쯤 뒤 화면에 반영
+      - ./scripts:/opt/airflow/scripts:ro     # CSV 생성기
+      - ./sql:/opt/airflow/sql:ro             # 테이블 생성·적재 SQL
+      - ./user_files:/opt/airflow/user_files  # 생성한 CSV. ClickHouse 도 같은 폴더를 보고 있어서 file() 로 바로 읽음
+      - ./dbt:/opt/airflow/dbt                # dbt 프로젝트
+    depends_on:
+      clickhouse:
+        condition: service_started
+      airflow-db:
+        condition: service_healthy
+
 volumes:
   clickhouse_data:
   metabase_data:
+  airflow_db:

@@ -15,7 +15,9 @@ scripts/gen_fake_game.py  ──CSV──▶  user_files/fake_game/*.csv
 
 | 파일 | 내용 |
 |---|---|
-| `docker-compose.yml` | ClickHouse, dbt, Metabase 컨테이너 |
+| `docker-compose.yml` | ClickHouse, dbt, Metabase, Airflow 컨테이너 |
+| `docker/airflow/Dockerfile` | Airflow 3.4.0 이미지 (dbt 와 ClickHouse 클라이언트 포함) |
+| `dags/game_daily_pipeline.py` | Airflow DAG: CSV 생성 → 적재 → dbt 를 매일 자동 실행 |
 | `.env.example` | 비밀번호 설정 예시. 복사해서 `.env` 로 씀 (`.env` 는 GitHub 에 안 올라감) |
 | `clickhouse/users.d/metabase.xml` | Metabase 용 ClickHouse 읽기 전용 계정 (비밀번호는 `.env` 에서 읽음) |
 | `scripts/gen_fake_game.py` | 가짜 데이터 CSV 생성기 (Python 기본 라이브러리만 사용) |
@@ -40,7 +42,9 @@ Copy-Item .env.example .env
 docker compose up -d
 ```
 
-그다음 순서: [데이터 넣기](#데이터-넣기-powershell-이-폴더에서) → [dbt](#dbt-날것--정제) → [Metabase](#metabase-시각화)
+그다음 순서: [데이터 넣기](#데이터-넣기-powershell-이-폴더에서) → [dbt](#dbt-날것--정제) → [Metabase](#metabase-시각화) → [Airflow](#airflow-자동화)
+
+(Airflow 가 뜨면 첫 실행이 자동으로 돌아서 데이터 넣기와 dbt 까지 한 번에 끝납니다. 손으로 하는 과정은 원리를 익히는 용도)
 
 ## 접속
 
@@ -225,6 +229,44 @@ Metabase 관리자 설정 → 데이터베이스 → ClickHouse 에서도 같은
 - Metabase 설정(계정, 질문, 대시보드)은 내장 H2 파일 DB 에 저장되고, 그 파일은 Docker 볼륨 `metabase_data` 에 있습니다. 로그에 "H2 is not recommended for production" 경고가 나오는데 연습용으로는 괜찮습니다. 운영이라면 PostgreSQL 을 Metabase 설정 DB 로 씁니다.
 - `MB_SESSION_SECRET_KEY`, `MB_ENCRYPTION_SECRET_KEY` 미설정 경고도 운영에서만 신경 쓰면 됩니다. 각각 로그인 세션 서명, 저장된 DB 비밀번호 암호화용입니다.
 
+## Airflow (자동화)
+
+http://localhost:8081 (Airflow 3.4.0, 로그인 없음. 로컬 실습용 설정)
+
+지금까지 손으로 하던 "CSV 생성 → 적재 → dbt build" 를 `game_daily_pipeline` DAG 가 **매일 02:00(한국 시간)** 에 대신 합니다.
+
+```
+generate_csv  ┐                                         (scripts/gen_fake_game.py)
+              ├→ load_to_clickhouse → dbt_build          (sql/02_load_csv.sql → dbt build --full-refresh)
+create_tables ┘                                         (sql/01_create_tables.sql)
+```
+
+| 컨테이너 | 역할 |
+|---|---|
+| `airflow` | 웹 화면 + 스케줄러 + DAG 처리기 (`airflow standalone`). dbt 도 이 안에 설치돼 있어 BashOperator 로 바로 실행 |
+| `airflow-db` | Airflow 가 실행 이력·상태를 저장하는 PostgreSQL (분석 데이터와 무관, PC 로 포트 안 엶) |
+
+### 화면 사용법
+
+- **바로 실행:** DAG 화면 오른쪽 위 ▶ (Trigger). 며칠치(`days`), 하루 가입자 수(`players_per_day`)를 바꿔서 돌릴 수 있음
+- **결과 보기:** 그리드에서 실행 회차 × 태스크 칸 (초록 성공, 빨강 실패). 칸을 누르면 로그
+- **실패하면:** 로그에서 원인 확인 → 고친 뒤 그 칸에서 Clear → 그 태스크부터 다시 실행
+- **자동 실행 멈추기:** DAG 이름 옆 토글 끄기 (일시정지)
+- **그래프 보기:** 태스크 연결도. 코드의 `>>` 를 보고 자동으로 그려짐
+
+### DAG 고치기·추가하기
+
+`dags/` 폴더의 파이썬 파일을 고치거나 새로 만들면 30초쯤 뒤 화면에 반영됩니다. 문법 오류가 있으면 화면 위쪽에 import 에러로 표시됩니다.
+태스크 안에서 보이는 경로: `/opt/airflow/scripts`, `/opt/airflow/sql`, `/opt/airflow/dbt`, `/opt/airflow/user_files` (docker-compose.yml 의 volumes).
+
+### 참고
+
+- 이 DAG 는 날것을 30일치 **통째로 새로 만드는** 전체 갱신 방식이라 dbt 도 `--full-refresh` 로 돌립니다.
+  빼면 최근 2일만 다시 계산하는 증분 모델(`fct_player_daily`)에 예전 데이터가 섞입니다.
+- PC 나 Docker 가 꺼져 있던 02:00 회차는 건너뜁니다 (`catchup=False`). 켜진 뒤 다음 회차부터 정상.
+- dbt 버전을 바꾸려면 `docker/airflow/Dockerfile` 수정 후 `docker compose build airflow`. 이미지 크기는 약 3.7GB 입니다.
+- `.env` 의 `AIRFLOW_DB_PASSWORD` 는 처음 띄울 때 DB 에 저장되므로, 나중에 바꾸려면 `airflow-db` 볼륨을 지워야 합니다 (`.env.example` 주석 참고).
+
 ## docker-compose.yml 에서 바꾼 것
 
 원래는 `./clickhouse_data:/var/lib/clickhouse`로 Windows 폴더를 데이터 디렉터리에 직접 연결했습니다.
@@ -241,7 +283,7 @@ filesystem error: in rename: Permission denied [".../tmp_insert_all_1_1_0/"] [".
 
 예전 `clickhouse_data` 폴더는 이제 쓰이지 않으니 지워도 됩니다.
 
-처음부터 다시 하려면 아래 명령을 실행합니다. ClickHouse 데이터와 Metabase 설정(계정, 대시보드)이 **모두** 지워집니다.
+처음부터 다시 하려면 아래 명령을 실행합니다. ClickHouse 데이터, Metabase 설정(계정, 대시보드), Airflow 실행 이력이 **모두** 지워집니다.
 
 ```powershell
 docker compose down -v
